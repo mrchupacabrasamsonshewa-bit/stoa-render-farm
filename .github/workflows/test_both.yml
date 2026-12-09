@@ -1,0 +1,117 @@
+# Put this file at .github/workflows/test_both.yml in the stoa-render-farm repo.
+# Repo root needs just these two zips (upload them as they are, no unzipping):
+#   7c0cedec-3221-4d48-ad6d-211ef3f6f645.zip   (Nov 11, Blender 4.2)
+#   stoic_phase1_v2_1.zip                      (Dec 3, Blender 5.2)
+# The workflow unpacks them itself.
+# Both jobs run in parallel on a CPU runner: pure Cycles, 1080x1920, 64 samples, the REAL scene.
+# Download the two artifacts at the end and compare seconds per frame.
+name: Test both versions (Cycles CPU)
+
+on:
+  workflow_dispatch:
+    inputs:
+      frames:
+        description: "NEW version only: frames to time (1-5, plus one warm-up)"
+        default: "3"
+      look:
+        description: "Look A, B, C or D"
+        default: "A"
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: old
+            dir: stoic_phase1_old
+            zip: 7c0cedec-3221-4d48-ad6d-211ef3f6f645.zip
+            blender: "4.2.19"
+          - name: new
+            dir: stoic_phase1_new
+            zip: stoic_phase1_v2_1.zip
+            blender: "5.2.5"
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    defaults:
+      run:
+        working-directory: ${{ matrix.dir }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unpack the zip
+        working-directory: .
+        run: |
+          mkdir -p _tmp
+          unzip -q "${{ matrix.zip }}" -d _tmp
+          mv _tmp/stoic_phase1 "${{ matrix.dir }}"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: System packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg xvfb libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libxkbcommon0 libsm6 libegl1 fonts-dejavu-core
+          python -m pip install -q -r requirements.txt
+
+      - name: Blender ${{ matrix.blender }}
+        run: |
+          V="${{ matrix.blender }}"
+          MAJOR="${V%.*}"
+          mkdir -p "$RUNNER_TEMP/blender"
+          curl -L --fail -o "$RUNNER_TEMP/blender.tar.xz" "https://download.blender.org/release/Blender${MAJOR}/blender-${V}-linux-x64.tar.xz"
+          tar -xf "$RUNNER_TEMP/blender.tar.xz" -C "$RUNNER_TEMP/blender" --strip-components=1
+          "$RUNNER_TEMP/blender/blender" --version
+
+      - name: Timeline (offline test voice)
+        run: |
+          mkdir -p "$RUNNER_TEMP/work"
+          python audio/voice_gen.py --episode content/test_episode.json --pron config/pronunciation.json --out "$RUNNER_TEMP/work" --provider test-tone
+          python audio/foley_sync.py --episode content/test_episode.json --out "$RUNNER_TEMP/work"
+
+      - name: Assets (CC0 from Poly Haven)
+        run: python render/run_render.py assets --work "$RUNNER_TEMP/work" --out "$RUNNER_TEMP/work/assets"
+        continue-on-error: true
+
+      # OLD version: keep only the Cycles 1080 / 64 samples config (EEVEE has no GPU on this runner).
+      # This edits the runner's copy only, not your repo.
+      - name: Time OLD version (cycles_1080_s64)
+        if: matrix.name == 'old'
+        run: |
+          sed -i '/^    ("eevee_/d' render/run_render.py
+          python render/run_render.py bench \
+            --look "${{ github.event.inputs.look }}" \
+            --blender "$RUNNER_TEMP/blender/blender" --work "$RUNNER_TEMP/work" \
+            --assets "$RUNNER_TEMP/work/assets" --timeout 5400
+
+      - name: Time NEW version (Cycles CPU bake-off)
+        if: matrix.name == 'new'
+        run: |
+          python render/run_render.py bakeoff --engines cycles --device cpu \
+            --frames "${{ github.event.inputs.frames }}" --look "${{ github.event.inputs.look }}" \
+            --blender "$RUNNER_TEMP/blender/blender" --work "$RUNNER_TEMP/work" \
+            --assets "$RUNNER_TEMP/work/assets" --timeout 5400
+
+      - name: Show the report
+        if: always()
+        run: |
+          cat "$RUNNER_TEMP/work/bench_report.txt" 2>/dev/null || true
+          cat "$RUNNER_TEMP/work/bakeoff_report.txt" 2>/dev/null || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: result-${{ matrix.name }}
+          path: |
+            ${{ runner.temp }}/work/bench_report.*
+            ${{ runner.temp }}/work/bakeoff_report.*
+            ${{ runner.temp }}/work/bench/*.png
+            ${{ runner.temp }}/work/bench/*.log
+            ${{ runner.temp }}/work/bench/*.json
+            ${{ runner.temp }}/work/bakeoff/*.png
+            ${{ runner.temp }}/work/bakeoff/*.log
+            ${{ runner.temp }}/work/bakeoff/*_report.json
+          if-no-files-found: warn
