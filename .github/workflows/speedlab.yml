@@ -45,6 +45,17 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
           python -m pip install -q -r "$RUNNER_TEMP/proj/stoic_phase1/requirements.txt"
+      - name: Download Blender ONCE (shared with all variant jobs)
+        run: |
+          V="${{ github.event.inputs.blender_version }}"
+          curl -L --fail -s --retry 8 --retry-delay 20 --retry-all-errors -o "$RUNNER_TEMP/blender.tar.xz" "https://download.blender.org/release/Blender${V%.*}/blender-${V}-linux-x64.tar.xz"
+          ls -l "$RUNNER_TEMP/blender.tar.xz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blender-tar
+          path: ${{ runner.temp }}/blender.tar.xz
+          compression-level: 0
+          retention-days: 3
       - name: Timeline (offline test voice) and CC0 assets, made ONCE so every variant uses identical inputs
         working-directory: ${{ runner.temp }}/proj/stoic_phase1
         run: |
@@ -78,12 +89,14 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg xvfb libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libxkbcommon0 libsm6 libegl1 fonts-dejavu-core
           python -m pip install -q -r "$RUNNER_TEMP/proj/stoic_phase1/requirements.txt"
+      - uses: actions/download-artifact@v4
+        with:
+          name: blender-tar
+          path: ${{ runner.temp }}/blender_dl
       - name: Blender ${{ github.event.inputs.blender_version }}
         run: |
-          V="${{ github.event.inputs.blender_version }}"
           mkdir -p "$RUNNER_TEMP/blender"
-          curl -L --fail -s --retry 5 --retry-delay 10 --retry-all-errors -o "$RUNNER_TEMP/blender.tar.xz" "https://download.blender.org/release/Blender${V%.*}/blender-${V}-linux-x64.tar.xz"
-          tar -xf "$RUNNER_TEMP/blender.tar.xz" -C "$RUNNER_TEMP/blender" --strip-components=1
+          tar -xf "$RUNNER_TEMP/blender_dl/blender.tar.xz" -C "$RUNNER_TEMP/blender" --strip-components=1
       - uses: actions/download-artifact@v4
         with:
           name: prep
@@ -130,6 +143,7 @@ jobs:
         working-directory: ${{ runner.temp }}/proj/stoic_phase1
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           python render/run_render.py speedlab --in-dir "$RUNNER_TEMP/lab_in" --out "$RUNNER_TEMP/lab_report"
           python telegram/send_preview.py speedlab --dir "$RUNNER_TEMP/lab_report"
