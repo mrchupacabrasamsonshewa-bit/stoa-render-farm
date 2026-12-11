@@ -1,0 +1,85 @@
+name: Voice Lab (CPU)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  synth:
+    name: synth (${{ matrix.engine }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chatterbox, orpheus, styletts2, kokoro, edge]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unpack the zip
+        run: unzip -q -o voicelab_v1.zip
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y espeak-ng ffmpeg libsndfile1
+
+      - name: Install engine (${{ matrix.engine }})
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r voicelab/requirements/${{ matrix.engine }}.txt
+
+      - name: Synthesize and measure
+        run: |
+          python voicelab/run_voicelab.py \
+            --engine ${{ matrix.engine }} \
+            --script voicelab/script.txt \
+            --out out/${{ matrix.engine }}
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: voice-${{ matrix.engine }}
+          path: out/${{ matrix.engine }}
+          if-no-files-found: warn
+
+  report:
+    name: blind test report
+    needs: synth
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unpack the zip
+        run: unzip -q -o voicelab_v1.zip
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          pip install requests
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: voice-*
+          path: results
+
+      - name: Build blind test and send to Telegram
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python voicelab/report.py
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: voicelab-report
+          path: report
