@@ -1,0 +1,139 @@
+# Speed lab: 8 parallel GitHub jobs, each times the SAME 3 frames of the real scene (720p, 64 samples, Cycles CPU)
+# with ONE change at a time. Each job renders the baseline AND its variant back to back on the same runner,
+# so differences between GitHub machines cancel out. A final job builds the report and sends it to Telegram.
+#
+# Setup (once):
+#  1. Put this file at .github/workflows/speedlab.yml and the zip (stoic_phase1_v2_2.zip) in the repo root.
+#  2. Repo Settings > Secrets and variables > Actions > New repository secret: TELEGRAM_BOT_TOKEN
+#  3. Send your bot a fresh "hi" right before you run (the bot finds your chat from that message).
+#  4. Actions tab > Speed lab > Run workflow.
+name: Speed lab
+
+on:
+  workflow_dispatch:
+    inputs:
+      zip_name:
+        description: "Zip in the repo root"
+        default: "stoic_phase1_v2_2.zip"
+      frames:
+        description: "Frames timed per run (1-5, plus one warm-up frame)"
+        default: "3"
+      look:
+        description: "Look A, B, C or D"
+        default: "A"
+      blender_version:
+        description: "Blender version"
+        default: "5.2.5"
+
+env:
+  SCALE: "0.6667"   # 720x1280
+  SAMPLES: "64"
+
+jobs:
+  prep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Unpack the zip
+        run: unzip -q "${{ github.event.inputs.zip_name }}" -d "$RUNNER_TEMP/proj"
+      - name: System packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+          python -m pip install -q -r "$RUNNER_TEMP/proj/stoic_phase1/requirements.txt"
+      - name: Timeline (offline test voice) and CC0 assets, made ONCE so every variant uses identical inputs
+        working-directory: ${{ runner.temp }}/proj/stoic_phase1
+        run: |
+          mkdir -p "$RUNNER_TEMP/work"
+          python audio/voice_gen.py --episode content/test_episode.json --pron config/pronunciation.json --out "$RUNNER_TEMP/work" --provider test-tone
+          python audio/foley_sync.py --episode content/test_episode.json --out "$RUNNER_TEMP/work"
+          python render/run_render.py assets --work "$RUNNER_TEMP/work" --out "$RUNNER_TEMP/work/assets"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prep
+          path: ${{ runner.temp }}/work
+          retention-days: 3
+
+  lab:
+    needs: prep
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [baseline, fog_off, fog_cheap, bounces_light, adaptive_02, adaptive_03, guiding, filter_tight]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Unpack the zip
+        run: unzip -q "${{ github.event.inputs.zip_name }}" -d "$RUNNER_TEMP/proj"
+      - name: System packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg xvfb libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libxkbcommon0 libsm6 libegl1 fonts-dejavu-core
+          python -m pip install -q -r "$RUNNER_TEMP/proj/stoic_phase1/requirements.txt"
+      - name: Blender ${{ github.event.inputs.blender_version }}
+        run: |
+          V="${{ github.event.inputs.blender_version }}"
+          mkdir -p "$RUNNER_TEMP/blender"
+          curl -L --fail -s -o "$RUNNER_TEMP/blender.tar.xz" "https://download.blender.org/release/Blender${V%.*}/blender-${V}-linux-x64.tar.xz"
+          tar -xf "$RUNNER_TEMP/blender.tar.xz" -C "$RUNNER_TEMP/blender" --strip-components=1
+      - uses: actions/download-artifact@v4
+        with:
+          name: prep
+          path: ${{ runner.temp }}/work
+      - name: Time ${{ matrix.variant }} against the baseline on this machine
+        working-directory: ${{ runner.temp }}/proj/stoic_phase1
+        run: |
+          python render/run_render.py variant --variant "${{ matrix.variant }}" --device cpu \
+            --scale "$SCALE" --samples "$SAMPLES" --frames "${{ github.event.inputs.frames }}" --look "${{ github.event.inputs.look }}" \
+            --blender "$RUNNER_TEMP/blender/blender" --work "$RUNNER_TEMP/work" --assets "$RUNNER_TEMP/work/assets" --timeout 3000
+      - name: Show the log tail if it failed
+        if: failure()
+        run: tail -n 40 "$RUNNER_TEMP"/work/speedlab/*.log || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: variant-${{ matrix.variant }}
+          path: |
+            ${{ runner.temp }}/work/speedlab/*.json
+            ${{ runner.temp }}/work/speedlab/*.png
+            ${{ runner.temp }}/work/speedlab/*.log
+          retention-days: 7
+
+  report:
+    needs: lab
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Unpack the zip
+        run: unzip -q "${{ github.event.inputs.zip_name }}" -d "$RUNNER_TEMP/proj"
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: variant-*
+          path: ${{ runner.temp }}/lab_in
+      - name: Build the report and send it to Telegram
+        working-directory: ${{ runner.temp }}/proj/stoic_phase1
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+        run: |
+          python render/run_render.py speedlab --in-dir "$RUNNER_TEMP/lab_in" --out "$RUNNER_TEMP/lab_report"
+          python telegram/send_preview.py speedlab --dir "$RUNNER_TEMP/lab_report"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: speedlab-report
+          path: ${{ runner.temp }}/lab_report
+          retention-days: 14
