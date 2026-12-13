@@ -1,0 +1,106 @@
+name: VoiceLab Pro (CPU)
+on:
+  workflow_dispatch:
+    inputs:
+      engines:
+        description: "Comma list, NO spaces: edge,kokoro,orpheus,chatterbox,styletts2"
+        required: true
+        default: "edge,kokoro,orpheus,chatterbox,styletts2"
+      niches:
+        description: "Niche IDs (comma list) or all"
+        required: true
+        default: "all"
+      voices_per_engine:
+        description: "Candidate voices per engine (0 = all). Orpheus is slow: 2 is a good start"
+        required: true
+        default: "2"
+      telegram_niche:
+        description: "Niche whose voices are sent to Telegram for the blind test"
+        required: true
+        default: "mythos"
+permissions:
+  contents: read
+defaults:
+  run:
+    working-directory: VoiceLab-Professional
+concurrency:
+  group: voicelab-pro-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  synth:
+    name: synth (${{ matrix.engine }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: ${{ fromJSON(format('["{0}"]', replace(inputs.engines, ',', '","'))) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack the zip
+        working-directory: .
+        run: unzip -q -o VoiceLab-Professional-v2_1.zip
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: System packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq espeak-ng ffmpeg libsndfile1
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+          pip install -r requirements/${{ matrix.engine }}.txt
+          mkdir -p out/${{ matrix.engine }}
+          pip freeze > out/${{ matrix.engine }}/pip-freeze.txt
+      - run: python -m voicelab validate
+      - name: Synthesize and measure
+        run: >
+          python -m voicelab synth --engine ${{ matrix.engine }}
+          --niches "${{ inputs.niches }}" --voices ${{ inputs.voices_per_engine }}
+          --output out/${{ matrix.engine }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: voice-${{ matrix.engine }}
+          path: VoiceLab-Professional/out/${{ matrix.engine }}
+          if-no-files-found: warn
+          retention-days: 30
+  report:
+    name: blind test report
+    needs: synth
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack the zip
+        working-directory: .
+        run: unzip -q -o VoiceLab-Professional-v2_1.zip
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg libsndfile1
+          pip install -e ".[telegram]"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: voice-*
+          path: VoiceLab-Professional/results
+      - name: Build report and send blind test to Telegram
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python -m voicelab report --results results --output report \
+            --telegram-niche "${{ inputs.telegram_niche }}"
+          cat report/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: voicelab-report
+          path: VoiceLab-Professional/report/
+          if-no-files-found: warn
+          retention-days: 30
