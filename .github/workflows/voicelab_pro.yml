@@ -27,14 +27,31 @@ concurrency:
   group: voicelab-pro-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: .
+    outputs:
+      engines: ${{ steps.p.outputs.engines }}
+    steps:
+      - id: p
+        env:
+          ENGINES: ${{ inputs.engines }}
+        run: |
+          python3 -c "import json,os,sys;ok={'edge','kokoro','orpheus','chatterbox','styletts2'};e=[x.strip() for x in os.environ['ENGINES'].split(',') if x.strip()];bad=[x for x in e if x not in ok];sys.exit('Unknown engine: '+', '.join(bad)) if bad or not e else print('engines='+json.dumps(e))" >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
   synth:
     name: synth (${{ matrix.engine }})
+    needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 170
     strategy:
       fail-fast: false
       matrix:
-        engine: ${{ fromJSON(format('["{0}"]', replace(inputs.engines, ',', '","'))) }}
+        engine: ${{ fromJSON(needs.plan.outputs.engines) }}
     steps:
       - uses: actions/checkout@v4
       - name: Unpack the zip
