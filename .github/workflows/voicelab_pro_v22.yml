@@ -1,4 +1,4 @@
-name: name: VoiceLab Pro v2.2 (CPU)
+name: VoiceLab Pro v2.2 (CPU)
 on:
   workflow_dispatch:
     inputs:
