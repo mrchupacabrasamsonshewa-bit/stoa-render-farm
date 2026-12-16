@@ -1,0 +1,129 @@
+name: VoiceLab Pro v2.4 (Gemini)
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "smoke = 1 request, checks key/quota/audio | design = create unique voices | audition = all niches | produce = real scripts"
+        type: choice
+        options: [smoke, design, audition, produce]
+        default: smoke
+      niches:
+        description: "design / audition: all, or a comma list (cosmara,aeonis,mechora,vaultline,mindveil)"
+        required: true
+        default: "all"
+      prebuilt_voices:
+        description: "audition: prebuilt Gemini voices per niche (tested two per request)"
+        required: true
+        default: "4"
+      designed_per_niche:
+        description: "design: candidates per niche. audition: designed voices per niche to test (1 request each)"
+        required: true
+        default: "2"
+      produce_niche:
+        description: "produce: ONE niche (scripts are read from scripts/<niche>/*.txt)"
+        required: true
+        default: "mindveil"
+      voice_role:
+        description: "produce: signature or alternate (from config/voices.yaml)"
+        type: choice
+        options: [signature, alternate]
+        default: signature
+      batch_size:
+        description: "produce: scripts per Gemini request (2-3 stretches the free daily limit)"
+        required: true
+        default: "3"
+      telegram_top:
+        description: "audition: send only the best N voices per niche to Telegram (0 = all)"
+        required: true
+        default: "2"
+permissions:
+  contents: read
+defaults:
+  run:
+    working-directory: VoiceLab-Professional
+concurrency:
+  group: voicelab-pro-v24
+  cancel-in-progress: false   # one run at a time: the quota ledger is shared through the cache
+jobs:
+  run:
+    name: ${{ inputs.action }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      ACTION: ${{ inputs.action }}
+      NICHES: ${{ inputs.niches }}
+      PREBUILT: ${{ inputs.prebuilt_voices }}
+      DESIGNED: ${{ inputs.designed_per_niche }}
+      PRODUCE_NICHE: ${{ inputs.produce_niche }}
+      ROLE: ${{ inputs.voice_role }}
+      BATCH: ${{ inputs.batch_size }}
+      TOP: ${{ inputs.telegram_top }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack the zip
+        working-directory: .
+        run: unzip -q -o VoiceLab-Professional-v2_4.zip
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: System packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg libsndfile1
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[telegram,gemini,align]"
+      - name: Check the secret is there
+        run: |
+          test -n "$GEMINI_API_KEY" || { echo "::error::Add the GEMINI_API_KEY repository secret first"; exit 1; }
+      - name: Restore quota ledger, clip cache and designed voices
+        uses: actions/cache/restore@v4
+        with:
+          path: VoiceLab-Professional/state
+          key: voicelab-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: voicelab-state-
+      - run: python -m voicelab validate
+      - run: python -m voicelab quota
+      - name: Run
+        run: |
+          mkdir -p out
+          case "$ACTION" in
+            smoke)
+              python -m voicelab smoke --output out/smoke
+              python -m voicelab report --results out/smoke --output report --telegram-niche mindveil
+              ;;
+            design)
+              python -m voicelab design --niches "$NICHES" --per-niche "$DESIGNED" --output out/design
+              ;;
+            audition)
+              python -m voicelab synth --engine gemini --niches "$NICHES" --voices "$PREBUILT" \
+                --designed "$DESIGNED" --output out/audition
+              python -m voicelab report --results out/audition --output report \
+                --telegram-niche "$NICHES" --top "$TOP"
+              ;;
+            produce)
+              python -m voicelab produce --niche "$PRODUCE_NICHE" --batch "$BATCH" --role "$ROLE" \
+                --output "out/produce-$PRODUCE_NICHE" --telegram
+              ;;
+          esac
+          if [ -f report/summary.md ]; then cat report/summary.md >> "$GITHUB_STEP_SUMMARY"; fi
+          python -m voicelab quota | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Save quota ledger, clip cache and designed voices
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: VoiceLab-Professional/state
+          key: voicelab-state-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: voicelab-gemini-${{ inputs.action }}
+          path: |
+            VoiceLab-Professional/out/
+            VoiceLab-Professional/report/
+          if-no-files-found: warn
+          retention-days: 30
