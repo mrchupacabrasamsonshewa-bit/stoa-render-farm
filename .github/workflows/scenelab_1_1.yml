@@ -1,0 +1,176 @@
+name: SceneLab - 5 niches (stills + timing)
+
+# Manual run. One job per niche, so one broken scene never cancels the others (fail-fast: false).
+# Each job: 4 stills, then the same consecutive frames timed with persistent data OFF and ON on the
+# SAME runner (runner speed varies ~1.8x, so both numbers must come from one machine).
+
+on:
+  workflow_dispatch:
+    inputs:
+      samples:
+        description: "Cycles samples"
+        default: "64"
+      timing_frames:
+        description: "Consecutive frames for the timing test"
+        default: "6"
+      mirror:
+        description: "MINDVEIL only: add one real mirror to measure its render cost"
+        type: boolean
+        default: false
+      persistent_test:
+        description: "Also time persistent data ON (v1 showed only 0-1% gain, so off by default)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  BLENDER_VERSION: "5.2.5"
+
+jobs:
+  scene:
+    name: ${{ matrix.niche }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        niche: [cosmara, aeonis, mechora, vaultline, mindveil]
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip scripts
+        run: unzip -o scenelab_v1_1.zip 'scene_lab/*'
+
+      - name: System libraries
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xz-utils libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6
+
+      - name: Install Blender
+        shell: bash
+        run: |
+          MAJ="${BLENDER_VERSION%.*}"
+          FILE="blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+          URLS="https://download.blender.org/release/Blender${MAJ}/${FILE} \
+                https://mirrors.ocf.berkeley.edu/blender/release/Blender${MAJ}/${FILE} \
+                https://mirror.clarkson.edu/blender/release/Blender${MAJ}/${FILE} \
+                https://ftp.nluug.nl/pub/graphics/blender/release/Blender${MAJ}/${FILE}"
+          OK=0
+          for round in 1 2 3; do
+            for u in $URLS; do
+              echo "try $u (round $round)"
+              if curl -L --fail --retry 3 --retry-delay 5 --connect-timeout 30 -o blender.tar.xz "$u" && tar -tf blender.tar.xz > /dev/null 2>&1; then
+                OK=1; break 2
+              fi
+              rm -f blender.tar.xz
+            done
+            sleep $((round * 15))
+          done
+          if [ "$OK" != "1" ]; then echo "Blender download failed on every mirror"; exit 1; fi
+          mkdir -p "$HOME/blender"
+          tar -xf blender.tar.xz -C "$HOME/blender" --strip-components=1
+          echo "$HOME/blender" >> "$GITHUB_PATH"
+          "$HOME/blender/blender" --version | head -3
+
+      - name: Machine info
+        shell: bash
+        run: |
+          grep -m1 "model name" /proc/cpuinfo || true
+          nproc
+          free -g | head -2
+
+      - name: Stills (4 shots)
+        id: stills
+        continue-on-error: true
+        shell: bash
+        run: |
+          mkdir -p out
+          MIRROR=""
+          if [ "${{ inputs.mirror }}" = "true" ] && [ "${{ matrix.niche }}" = "mindveil" ]; then MIRROR="--mirror"; fi
+          blender -b --factory-startup -noaudio --enable-autoexec --python-exit-code 1 \
+            -P scene_lab/scene_lab.py -- --niche ${{ matrix.niche }} --phase stills --persistent 0 \
+            --out out --samples ${{ inputs.samples }} $MIRROR 2>&1 | tee out/log_stills.txt
+
+      - name: Timing, persistent data OFF
+        id: t0
+        continue-on-error: true
+        shell: bash
+        run: |
+          blender -b --factory-startup -noaudio --enable-autoexec --python-exit-code 1 \
+            -P scene_lab/scene_lab.py -- --niche ${{ matrix.niche }} --phase timing --persistent 0 \
+            --out out --samples ${{ inputs.samples }} --timing-count ${{ inputs.timing_frames }} 2>&1 | tee out/log_timing_p0.txt
+
+      - name: Timing, persistent data ON
+        id: t1
+        if: ${{ inputs.persistent_test }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          blender -b --factory-startup -noaudio --enable-autoexec --python-exit-code 1 \
+            -P scene_lab/scene_lab.py -- --niche ${{ matrix.niche }} --phase timing --persistent 1 \
+            --out out --samples ${{ inputs.samples }} --timing-count ${{ inputs.timing_frames }} 2>&1 | tee out/log_timing_p1.txt
+
+      - name: Build report
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p out
+          python3 scene_lab/report.py --out out --niche ${{ matrix.niche }} | tee out/report.txt
+
+      - name: Send to Telegram
+        if: always()
+        shell: bash
+        run: |
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            echo "Telegram secrets not set - results are in the run artifacts."; exit 0
+          fi
+          API="https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}"
+          curl -sS -X POST "$API/sendMessage" -d chat_id="$TELEGRAM_CHAT_ID" \
+            --data-urlencode text@out/report.txt > /dev/null || true
+          for f in out/*.png; do
+            [ -e "$f" ] || continue
+            curl -sS -F chat_id="$TELEGRAM_CHAT_ID" -F document=@"$f" \
+              -F caption="$(basename "$f")" "$API/sendDocument" > /dev/null || true
+          done
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scenelab-${{ matrix.niche }}
+          path: out/
+          if-no-files-found: warn
+          retention-days: 7
+
+  summary:
+    name: summary
+    needs: scene
+    if: always()
+    runs-on: ubuntu-24.04
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unzip scripts
+        run: unzip -o scenelab_v1_1.zip 'scene_lab/*'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: scenelab-*
+          path: all
+          merge-multiple: true
+      - name: Summary
+        shell: bash
+        run: |
+          mkdir -p all
+          python3 scene_lab/report.py --out all --summary | tee all/summary.txt
+          if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; then
+            curl -sS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+              -d chat_id="$TELEGRAM_CHAT_ID" --data-urlencode text@all/summary.txt > /dev/null || true
+          fi
