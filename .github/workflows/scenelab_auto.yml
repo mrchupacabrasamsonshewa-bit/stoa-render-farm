@@ -44,7 +44,10 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Unzip scripts
-        run: unzip -o scenelab_v1_1.zip 'scene_lab/*'
+        run: |
+          Z=$(ls scenelab_v*.zip | sort -V | tail -1)
+          echo "Using $Z"
+          unzip -o "$Z" 'scene_lab/*'
 
       - name: System libraries
         shell: bash
@@ -146,7 +149,7 @@ jobs:
           name: scenelab-${{ matrix.niche }}
           path: out/
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 2
 
   summary:
     name: summary
@@ -159,7 +162,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Unzip scripts
-        run: unzip -o scenelab_v1_1.zip 'scene_lab/*'
+        run: |
+          Z=$(ls scenelab_v*.zip | sort -V | tail -1)
+          echo "Using $Z"
+          unzip -o "$Z" 'scene_lab/*'
       - uses: actions/download-artifact@v4
         with:
           pattern: scenelab-*
