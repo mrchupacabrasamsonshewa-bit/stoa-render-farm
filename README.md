@@ -1,55 +1,55 @@
-🔥 SAM FORGE Render Farm
-
-<p align="center">
-  <strong>Automated Rendering Infrastructure</strong>
-  <br>
-  <em>Build. Automate. Create.</em>
+<!-- ================================================= --><!--              SAM FORGE RENDER FARM              --><!-- ================================================= --><p align="center">
+  <img src="assets/sam-forge-logo.png" alt="SAM FORGE Logo" width="150">
+</p><h1 align="center">SAM FORGE</h1><h3 align="center">RENDER FARM</h3><p align="center">
+  <strong>ENGINEERED TO CREATE.</strong>
 </p><p align="center">
-  <img src="https://img.shields.io/badge/SAM%20FORGE-Render%20Farm-9B1C31?style=for-the-badge" alt="SAM FORGE Render Farm">
-  <img src="https://img.shields.io/badge/Automation-GitHub%20Actions-2088FF?style=for-the-badge&logo=githubactions&logoColor=white" alt="GitHub Actions">
-  <img src="https://img.shields.io/badge/Python-Powered-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python">
+  Automated Rendering Infrastructure
+</p><p align="center">
+  <img src="https://img.shields.io/badge/PLATFORM-GITHUB%20ACTIONS-FF8A00?style=flat-square" alt="GitHub Actions">
+  <img src="https://img.shields.io/badge/LANGUAGE-PYTHON-C0C0C0?style=flat-square" alt="Python">
+  <img src="https://img.shields.io/badge/PROJECT-SAM%20FORGE-121212?style=flat-square" alt="SAM FORGE">
 </p>---
 
-⚡ About the Project
+OVERVIEW
 
-SAM FORGE Render Farm is an automated rendering infrastructure project focused on organizing and executing rendering-related workflows through GitHub Actions.
+SAM FORGE Render Farm is an automated rendering infrastructure project built around GitHub Actions and Python-based tools.
 
-Our goal is to build a reliable foundation for automated creative production, rendering experiments, and Python-powered tools.
+Designed to organize rendering workflows, support creative experiments and provide a foundation for future automation.
 
-🛠️ Core Components
+CAPABILITIES
 
-<table>
-  <tr>
-    <td align="center">⚙️<br><strong>GitHub Actions</strong><br>Workflow automation</td>
-    <td align="center">🐍<br><strong>Python</strong><br>Rendering utilities</td>
-    <td align="center">🎬<br><strong>Rendering</strong><br>Creative workloads</td>
-  </tr>
-</table>📂 Repository Structure
+COMPONENT| PURPOSE
+GitHub Actions| Workflow automation
+Python| Rendering utilities and scripts
+Benchmarking| Rendering performance experiments
+Project Archives| Versioned development assets
 
-Component| Description
-".github/workflows/"| GitHub Actions workflow definitions
-"benchmark_scene.py"| Rendering benchmark script
-"VoiceLab" archives| Versioned VoiceLab project files
-Other archives| Supporting development assets
-
-🚀 Project Goals
-
-- Automate rendering-related workflows.
-- Develop reusable Python utilities.
-- Organize and maintain project versions.
-- Improve workflow reliability and efficiency.
-- Build a foundation for future creative infrastructure.
-
-📊 Technology
+TECHNOLOGY
 
 <p>
-  <img src="https://img.shields.io/badge/Python-3.x-blue?logo=python&logoColor=white" alt="Python">
-  <img src="https://img.shields.io/badge/GitHub-Actions-black?logo=githubactions&logoColor=white" alt="GitHub Actions">
-  <img src="https://img.shields.io/badge/Automation-Enabled-success" alt="Automation">
-</p>---
+  <img src="https://img.shields.io/badge/Python-3.x-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python">
+  <img src="https://img.shields.io/badge/GitHub%20Actions-Automation-2088FF?style=flat-square&logo=githubactions&logoColor=white" alt="GitHub Actions">
+</p>REPOSITORY STRUCTURE
+
+sam-forge-render-farm/
+│
+├── .github/
+│   └── workflows/
+│
+├── benchmark_scene.py
+│
+├── VoiceLab archives/
+│
+└── Other project archives/
+
+OUR DIRECTION
+
+Building reliable automation infrastructure for rendering, creative production and technical experimentation.
+
+---
 
 <p align="center">
-  <strong>🔥 SAM FORGE STUDIO</strong>
+  <strong>SAM FORGE STUDIO</strong>
   <br>
-  <em>Engineering creative possibilities.</em>
+  <sub>ENGINEERED TO CREATE.</sub>
 </p>
