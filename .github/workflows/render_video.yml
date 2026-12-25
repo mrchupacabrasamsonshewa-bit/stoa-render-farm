@@ -1,0 +1,272 @@
+name: Render video (chunked, 4K)
+
+# One video = plan -> assets -> N parallel chunk jobs -> stitch (4K cinematic look) -> QC -> Telegram.
+# Re-run a failed chunk with "Re-run failed jobs" on the run page, then re-run the stitch job.
+
+on:
+  workflow_dispatch:
+    inputs:
+      niche:
+        description: "Channel"
+        type: choice
+        options: [cosmara, aeonis, mechora, vaultline, mindveil]
+        default: cosmara
+      video_id:
+        description: "Label for this video (letters, digits, dashes)"
+        default: "test-001"
+      duration_s:
+        description: "Video length in seconds (minimum 62)"
+        default: "65"
+      chunks:
+        description: "Parallel chunk jobs"
+        default: "20"
+      samples:
+        description: "Cycles samples"
+        default: "64"
+      seed:
+        description: "Scene seed (same seed = same layout in every chunk)"
+        default: "1"
+      textures:
+        description: "Use NASA maps + Poly Haven textures/HDRIs (falls back to procedural if a download fails)"
+        type: boolean
+        default: true
+      master_4k:
+        description: "Make the 4K master (off = 1080p only)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  BLENDER_VERSION: "5.2.5"
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-24.04
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    outputs:
+      matrix: ${{ steps.p.outputs.matrix }}
+      total: ${{ steps.p.outputs.total }}
+      r1: ${{ steps.p.outputs.r1 }}
+      r2: ${{ steps.p.outputs.r2 }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack ProdRender
+        shell: bash
+        run: |
+          Z=$(ls prodrender_v*.zip | sort -V | tail -1)
+          echo "Using $Z"
+          unzip -o "$Z" 'prod/*'
+      - name: Plan chunks
+        id: p
+        shell: bash
+        run: python3 prod/plan.py --duration "${{ inputs.duration_s }}" --chunks "${{ inputs.chunks }}"
+      - name: Telegram - started
+        shell: bash
+        run: |
+          [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ] || exit 0
+          TXT="Render started: ${{ inputs.niche }} / ${{ inputs.video_id }} - ${{ inputs.duration_s }} s, ${{ inputs.chunks }} chunks. Expect roughly 1-2 hours if runners are free."
+          curl -sS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            -d chat_id="$TELEGRAM_CHAT_ID" --data-urlencode text="$TXT" > /dev/null || true
+
+  assets:
+    name: assets
+    needs: plan
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack ProdRender
+        shell: bash
+        run: |
+          Z=$(ls prodrender_v*.zip | sort -V | tail -1)
+          unzip -o "$Z" 'prod/*'
+      - name: Restore assets cache
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: assets
+          key: prod-assets-v1
+      - name: Download assets (never fails the run)
+        if: ${{ inputs.textures && steps.cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        shell: bash
+        run: python3 prod/assets.py --out assets
+      - name: Make sure a manifest exists
+        id: m
+        shell: bash
+        run: |
+          mkdir -p assets
+          [ -f assets/manifest.json ] || echo '{"assets":{},"credits":[],"missing":["all"]}' > assets/manifest.json
+          if [ "${{ inputs.textures }}" != "true" ]; then echo '{"assets":{},"credits":[],"missing":["textures off"]}' > assets/manifest.json; fi
+          head -c 700 assets/manifest.json; echo
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          m = json.load(open("assets/manifest.json"))
+          print("complete=" + ("true" if not m.get("missing") else "false"))
+          PY
+      - name: Save assets cache (only when everything downloaded)
+        if: ${{ inputs.textures && steps.cache.outputs.cache-hit != 'true' && steps.m.outputs.complete == 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: assets
+          key: prod-assets-v1
+      - name: Share assets with the chunk jobs
+        uses: actions/upload-artifact@v4
+        with:
+          name: assets
+          path: assets/
+          retention-days: 2
+
+  render:
+    name: chunk ${{ matrix.tag }}
+    needs: [plan, assets]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack ProdRender
+        shell: bash
+        run: |
+          Z=$(ls prodrender_v*.zip | sort -V | tail -1)
+          unzip -o "$Z" 'prod/*'
+      - name: System libraries and ffmpeg
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xz-utils ffmpeg libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6
+      - name: Blender download cache
+        uses: actions/cache@v4
+        with:
+          path: blender-dl
+          key: blender-${{ env.BLENDER_VERSION }}-linux-x64
+      - name: Install Blender
+        shell: bash
+        run: |
+          MAJ="${BLENDER_VERSION%.*}"
+          FILE="blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+          mkdir -p blender-dl
+          if ! tar -tf "blender-dl/$FILE" > /dev/null 2>&1; then
+            rm -f "blender-dl/$FILE"
+            URLS="https://download.blender.org/release/Blender${MAJ}/${FILE} \
+                  https://mirrors.ocf.berkeley.edu/blender/release/Blender${MAJ}/${FILE} \
+                  https://mirror.clarkson.edu/blender/release/Blender${MAJ}/${FILE} \
+                  https://ftp.nluug.nl/pub/graphics/blender/release/Blender${MAJ}/${FILE}"
+            OK=0
+            for round in 1 2 3; do
+              for u in $URLS; do
+                echo "try $u (round $round)"
+                if curl -L --fail --retry 3 --retry-delay 5 --connect-timeout 30 -o "blender-dl/$FILE" "$u" && tar -tf "blender-dl/$FILE" > /dev/null 2>&1; then
+                  OK=1; break 2
+                fi
+                rm -f "blender-dl/$FILE"
+              done
+              sleep $((round * 15))
+            done
+            [ "$OK" = "1" ] || { echo "Blender download failed on every mirror"; exit 1; }
+          fi
+          mkdir -p "$HOME/blender"
+          tar -xf "blender-dl/$FILE" -C "$HOME/blender" --strip-components=1
+          echo "$HOME/blender" >> "$GITHUB_PATH"
+          "$HOME/blender/blender" --version | head -2
+      - name: Get assets
+        uses: actions/download-artifact@v4
+        with:
+          name: assets
+          path: assets
+      - name: Render frames ${{ matrix.start }}-${{ matrix.end }}
+        shell: bash
+        run: |
+          mkdir -p out
+          ASSETS=""
+          if [ "${{ inputs.textures }}" = "true" ]; then ASSETS="--assets assets"; fi
+          blender -b --factory-startup -noaudio --enable-autoexec --python-exit-code 1 \
+            -P prod/scene.py -- --niche ${{ inputs.niche }} --phase frames \
+            --frame-start ${{ matrix.start }} --frame-end ${{ matrix.end }} --chunk ${{ matrix.chunk }} \
+            --total-frames ${{ needs.plan.outputs.total }} --reveal1 ${{ needs.plan.outputs.r1 }} --reveal2 ${{ needs.plan.outputs.r2 }} \
+            --samples ${{ inputs.samples }} --seed ${{ inputs.seed }} --out out $ASSETS 2>&1 | tee out/log.txt
+      - name: Encode chunk (near-lossless)
+        shell: bash
+        run: |
+          N=$(ls out/frames/f_*.png 2>/dev/null | wc -l)
+          EXPECT=$(( ${{ matrix.end }} - ${{ matrix.start }} + 1 ))
+          if [ "$N" != "$EXPECT" ]; then echo "expected $EXPECT frames, found $N"; exit 1; fi
+          ffmpeg -y -v error -framerate 24 -start_number ${{ matrix.start }} -i out/frames/f_%05d.png \
+            -c:v libx264 -preset medium -crf 10 -pix_fmt yuv420p -r 24 "out/chunk_${{ matrix.tag }}.mkv"
+          ls -la out/chunk_${{ matrix.tag }}.mkv
+          rm -rf out/frames
+      - name: Upload chunk
+        uses: actions/upload-artifact@v4
+        with:
+          name: chunk-${{ matrix.tag }}
+          path: |
+            out/chunk_${{ matrix.tag }}.mkv
+            out/chunk_${{ matrix.tag }}.json
+          if-no-files-found: error
+          retention-days: 2
+
+  stitch:
+    name: stitch + QC
+    needs: [plan, render]
+    if: ${{ always() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack ProdRender
+        shell: bash
+        run: |
+          Z=$(ls prodrender_v*.zip | sort -V | tail -1)
+          unzip -o "$Z" 'prod/*'
+      - name: ffmpeg
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+      - name: Get chunks
+        uses: actions/download-artifact@v4
+        with:
+          pattern: chunk-*
+          path: chunks
+          merge-multiple: true
+      - name: Stitch, cinematic look, QC
+        id: st
+        shell: bash
+        run: |
+          NO4K=""
+          if [ "${{ inputs.master_4k }}" != "true" ]; then NO4K="--no-4k"; fi
+          python3 prod/stitch.py --chunks chunks --niche ${{ inputs.niche }} --video-id "${{ inputs.video_id }}" \
+            --out final --expect-chunks ${{ inputs.chunks }} --expect-frames ${{ needs.plan.outputs.total }} $NO4K
+      - name: Upload final files
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: final-${{ inputs.niche }}-${{ inputs.video_id }}
+          path: final/
+          if-no-files-found: ignore
+          retention-days: 2
+      - name: Telegram - result
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ] || exit 0
+          API="https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}"
+          RUN="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          if [ -f final/qc.txt ]; then
+            curl -sS -X POST "$API/sendMessage" -d chat_id="$TELEGRAM_CHAT_ID" --data-urlencode text@final/qc.txt > /dev/null || true
+            for f in final/*_contact.jpg; do [ -e "$f" ] && curl -sS -F chat_id="$TELEGRAM_CHAT_ID" -F photo=@"$f" "$API/sendPhoto" > /dev/null || true; done
+            for f in final/*_preview.mp4; do [ -e "$f" ] && curl -sS -F chat_id="$TELEGRAM_CHAT_ID" -F video=@"$f" -F supports_streaming=true \
+              -F caption="${{ inputs.niche }} / ${{ inputs.video_id }} (720p preview; 4K + 1080p files are in the run artifacts)" "$API/sendVideo" > /dev/null || true; done
+          else
+            curl -sS -X POST "$API/sendMessage" -d chat_id="$TELEGRAM_CHAT_ID" \
+              --data-urlencode text="Render FAILED or incomplete: ${{ inputs.niche }} / ${{ inputs.video_id }}. Re-run the failed chunk jobs, then the stitch job. $RUN" > /dev/null || true
+          fi
