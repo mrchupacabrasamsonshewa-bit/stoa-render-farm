@@ -1,1 +1,43 @@
+name: COSMARA look test (5 stills)
+on: workflow_dispatch
+env:
+  BLENDER: https://download.blender.org/release/Blender5.2/blender-5.2.0-linux-x64.tar.xz
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shot: [sunrise, earth_day, sun_orbit, saturn, jupiter]
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          unzip -q cosmara_look.zip
+          sudo apt-get update && sudo apt-get install -y libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6
+          curl -fL --retry 5 -o b.tar.xz $BLENDER && mkdir blender && tar -xf b.tar.xz -C blender --strip-components=1
+          ./blender/blender -b --factory-startup -noaudio --python-exit-code 1 -P cosmara/run.py -- --video video_look --shot ${{ matrix.shot }}
+      - uses: actions/upload-artifact@v4
+        with: {name: "part-${{ matrix.shot }}", path: out, retention-days: 2}
+  finish:
+    needs: render
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {pattern: part-*, path: out, merge-multiple: true}
+      - run: |
+          unzip -q cosmara_look.zip
+          sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
+          bash cosmara/finish.sh
+      - uses: actions/upload-artifact@v4
+        with: {name: cosmara-look-4k, path: final}
+      - env:
+          TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          API="https://api.telegram.org/bot$TOKEN"
+          for f in preview/*.jpg; do curl -fsS -F chat_id="$CHAT" -F photo=@"$f" -F caption="$(basename $f .jpg)" "$API/sendPhoto" >/dev/null; done
+          curl -fsS -F chat_id="$CHAT" --form-string text="$(cat out/time_*.txt)" "$API/sendMessage" >/dev/null
 
