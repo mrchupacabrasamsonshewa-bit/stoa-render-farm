@@ -1,0 +1,31 @@
+name: COSMARA AI image and caption test
+on: workflow_dispatch
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools and fonts
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg fontconfig
+          mkdir -p fonts
+          curl -fL --retry 4 -o fonts/Montserrat-Black.ttf https://github.com/JulietaUla/Montserrat/raw/master/fonts/ttf/Montserrat-Black.ttf
+          curl -fL --retry 4 -o fonts/Anton-Regular.ttf https://github.com/google/fonts/raw/main/ofl/anton/Anton-Regular.ttf
+          fc-scan fonts --format "%{fullname}\n"
+      - name: Generate and edit
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: python3 ai_test.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: ai-test, path: out}
+      - name: Send to Telegram
+        env:
+          TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          API="https://api.telegram.org/bot$TOKEN"
+          for n in storm noground falling dark; do curl -fsS -F chat_id="$CHAT" -F photo=@out/$n.jpg -F caption="AI image: $n" "$API/sendPhoto" >/dev/null; done
+          for n in montserrat anton; do curl -fsS -F chat_id="$CHAT" -F video=@out/captions_$n.mp4 -F caption="Font: $n" "$API/sendVideo" >/dev/null; done
