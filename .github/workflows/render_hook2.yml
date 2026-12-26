@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Unzip project
-        run: unzip -o -q "$(ls cosmara_hook2.zip)"
+        run: unzip -o -q cosmara_hook_v2.zip
       - name: Get Blender
         run: curl -fL --retry 3 -o blender.tar.xz "https://download.blender.org/release/Blender${VER%.*}/blender-${VER}-linux-x64.tar.xz"
       - name: Install libraries
