@@ -1,0 +1,40 @@
+name: COSMARA realism test (4 stills)
+on: workflow_dispatch
+jobs:
+  stills:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blender 5.2 and ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6
+          curl -fL -o blender.tar.xz https://download.blender.org/release/Blender5.2/blender-5.2.0-linux-x64.tar.xz
+          mkdir blender && tar -xf blender.tar.xz -C blender --strip-components=1
+      - name: Render
+        run: ./blender/blender -b --factory-startup -noaudio --python-exit-code 1 -P test_stills.py
+      - name: Cinematic finish and 4K
+        run: |
+          mkdir -p final
+          for f in out/*.png; do
+            ffmpeg -y -i "$f" -filter_complex "format=gbrp,split[a][b];[b]curves=all='0/0 0.65/0 1/1',gblur=sigma=14[g];[a][g]blend=all_mode=screen,scale=2160:3840:flags=lanczos,unsharp=5:5:0.4,vignette=PI/5,noise=alls=3" -frames:v 1 "final/$(basename "$f")"
+          done
+          cp out/report.txt final/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cosmara-stills
+          path: |
+            final
+            out
+      - name: Send to Telegram
+        env:
+          TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          for f in final/*.png; do
+            curl -fsS -F chat_id="$CHAT" -F document=@"$f" "https://api.telegram.org/bot$TOKEN/sendDocument" > /dev/null
+          done
+          curl -fsS -F chat_id="$CHAT" --form-string text="Render times at 720x1280:
+          $(cat final/report.txt)" "https://api.telegram.org/bot$TOKEN/sendMessage" > /dev/null
