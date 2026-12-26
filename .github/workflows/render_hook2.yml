@@ -1,0 +1,77 @@
+name: Render COSMARA hook 2
+on:
+  workflow_dispatch:
+    inputs:
+      blender: {description: "Blender version", default: "5.2.5"}
+permissions:
+  contents: read
+env:
+  CHUNKS: 20
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VER: ${{ inputs.blender }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unzip project
+        run: unzip -o -q "$(ls cosmara_hook2.zip)"
+      - name: Get Blender
+        run: curl -fL --retry 3 -o blender.tar.xz "https://download.blender.org/release/Blender${VER%.*}/blender-${VER}-linux-x64.tar.xz"
+      - name: Install libraries
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libsm6 libxkbcommon0
+      - name: Download textures once
+        run: |
+          mkdir blender && tar -xf blender.tar.xz -C blender --strip-components=1
+          ./blender/blender -b --factory-startup -noaudio --python-exit-code 1 -P cosmara/run.py -- --video video_hook --fetch-only
+      - uses: actions/upload-artifact@v4
+        with: {name: project, path: "cosmara/\ntex/\n", retention-days: 1}
+
+  render:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: project}
+      - name: Install libraries
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libsm6 libxkbcommon0
+      - name: Render frames
+        env:
+          VER: ${{ inputs.blender }}
+          CHUNK: ${{ matrix.chunk }}
+        run: |
+          curl -fL --retry 3 -o blender.tar.xz "https://download.blender.org/release/Blender${VER%.*}/blender-${VER}-linux-x64.tar.xz"
+          mkdir blender && tar -xf blender.tar.xz -C blender --strip-components=1
+          ./blender/blender -b --factory-startup -noaudio --python-exit-code 1 -P cosmara/run.py -- --video video_hook --chunk "$CHUNK" "$CHUNKS"
+      - uses: actions/upload-artifact@v4
+        with: {name: "frames-${{ matrix.chunk }}", path: out/, retention-days: 1}
+
+  finish:
+    needs: render
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: project}
+      - uses: actions/download-artifact@v4
+        with: {pattern: frames-*, path: out, merge-multiple: true}
+      - name: Install tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+      - name: Join, grade, add sound and captions
+        run: bash cosmara/finish.sh
+      - uses: actions/upload-artifact@v4
+        with: {name: hook2-video, path: "final/\npreview/\n", retention-days: 3}
+      - name: Send preview to Telegram
+        env:
+          TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          curl -fsS --form-string "chat_id=$CHAT" --form-string "caption=COSMARA hook 2 preview" \
+            -F "video=@preview/hook_540p.mp4" "https://api.telegram.org/bot$TOKEN/sendVideo" > /dev/null
