@@ -1,0 +1,52 @@
+name: COSMARA hook (with voice)
+on: workflow_dispatch
+env:
+  BLENDER: https://download.blender.org/release/Blender5.2/blender-5.2.0-linux-x64.tar.xz
+jobs:
+  assets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          unzip -q cosmara_hook.zip
+          sudo apt-get update && sudo apt-get install -y libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6
+          curl -fL -o b.tar.xz $BLENDER && mkdir blender && tar -xf b.tar.xz -C blender --strip-components=1
+          ./blender/blender -b --factory-startup --python-exit-code 1 -P cosmara/run.py -- --fetch-only
+      - uses: actions/upload-artifact@v4
+        with: {name: textures, path: tex, retention-days: 2}
+  render:
+    needs: assets
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: textures, path: tex}
+      - run: |
+          unzip -q cosmara_hook.zip
+          sudo apt-get update && sudo apt-get install -y libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6
+          curl -fL -o b.tar.xz $BLENDER && mkdir blender && tar -xf b.tar.xz -C blender --strip-components=1
+          ./blender/blender -b --factory-startup -noaudio --python-exit-code 1 -P cosmara/run.py -- --video video_hook --chunk ${{ matrix.chunk }} 20
+      - uses: actions/upload-artifact@v4
+        with: {name: "part-${{ matrix.chunk }}", path: out, retention-days: 2}
+  finish:
+    needs: render
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {pattern: part-*, path: out, merge-multiple: true}
+      - run: |
+          unzip -q cosmara_hook.zip
+          sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
+          bash cosmara/finish.sh
+      - uses: actions/upload-artifact@v4
+        with: {name: cosmara-hook-4k, path: final}
+      - env:
+          TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: curl -fsS -F chat_id="$CHAT" -F video=@preview/hook_540p.mp4 -F supports_streaming=true "https://api.telegram.org/bot$TOKEN/sendVideo" >/dev/null
