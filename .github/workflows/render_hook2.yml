@@ -18,8 +18,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Unzip project
         run: unzip -o -q cosmara_hook_v2.zip
+      - uses: actions/cache@v4
+        id: blender
+        with: {path: blender.tar.xz, key: "blender-linux-${{ inputs.blender }}"}
       - name: Get Blender
-        run: curl -fL --retry 3 -o blender.tar.xz "https://download.blender.org/release/Blender${VER%.*}/blender-${VER}-linux-x64.tar.xz"
+        if: steps.blender.outputs.cache-hit != 'true'
+        run: curl -fL --retry 5 --retry-all-errors -o blender.tar.xz "https://download.blender.org/release/Blender${VER%.*}/blender-${VER}-linux-x64.tar.xz"
       - name: Install libraries
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libsm6 libxkbcommon0
       - name: Download textures once
@@ -42,12 +46,15 @@ jobs:
         with: {name: project}
       - name: Install libraries
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libsm6 libxkbcommon0
+      - uses: actions/cache@v4
+        id: blender
+        with: {path: blender.tar.xz, key: "blender-linux-${{ inputs.blender }}"}
       - name: Render frames
         env:
           VER: ${{ inputs.blender }}
           CHUNK: ${{ matrix.chunk }}
         run: |
-          curl -fL --retry 3 -o blender.tar.xz "https://download.blender.org/release/Blender${VER%.*}/blender-${VER}-linux-x64.tar.xz"
+          [ -f blender.tar.xz ] || { sleep $((CHUNK * 15)); curl -fL --retry 5 --retry-all-errors -o blender.tar.xz "https://download.blender.org/release/Blender${VER%.*}/blender-${VER}-linux-x64.tar.xz"; }
           mkdir blender && tar -xf blender.tar.xz -C blender --strip-components=1
           ./blender/blender -b --factory-startup -noaudio --python-exit-code 1 -P cosmara/run.py -- --video video_hook --chunk "$CHUNK" "$CHUNKS"
       - uses: actions/upload-artifact@v4
